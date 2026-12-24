@@ -8,6 +8,10 @@ https://youtu.be/f5tu9Om_j8g?si=isIzqQwKu2uVoIUV
 > 一站式 YOLO 目标检测工具：视频抽帧 → 图片标注 → 模型训练 → 目标检测
 
 ## 功能
+## AI辅助标注
+
+*支持YOLOv11系列模型
+*支持自定义模型辅助标注
 
 ### 视频抽帧
 
