@@ -1,5 +1,8 @@
 """Main window - responsive layout with language switching."""
 
+import os
+from importlib.util import find_spec
+
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QTabBar, QStackedWidget, QMenu,
 )
@@ -22,12 +25,17 @@ class MainWindow(QMainWindow):
 
         self.setStyleSheet(STYLESHEET)
 
+        self.base_only = os.getenv("YOLO_TRAINER_PORTABLE") == "1" and any(
+            find_spec(name) is None for name in ("torch", "torchvision", "ultralytics")
+        )
         self.extract_page = ExtractPage()
         self.annotate_page = AnnotatePage()
         self.detect_page = DetectPage()
-        self.train_page = TrainPage()
+        self.train_page = TrainPage(check_gpu=not self.base_only)
 
         self._build_ui()
+        if self.base_only:
+            self.annotate_page.assist.selector.setEnabled(False)
 
     def _build_ui(self):
         central = QWidget()
@@ -73,6 +81,13 @@ class MainWindow(QMainWindow):
         self.tab_bar.addTab(t("tab_annotate"))
         self.tab_bar.addTab(t("tab_train"))
         self.tab_bar.addTab(t("tab_detect"))
+        if self.base_only:
+            message = t("install_ai")
+            self.statusBar().showMessage(message)
+            self.annotate_page.assist.selector.setToolTip(message)
+            for index in (2, 3):
+                self.tab_bar.setTabEnabled(index, False)
+                self.tab_bar.setTabToolTip(index, message)
 
     def _switch_lang(self, to_zh):
         set_lang(to_zh)
@@ -90,9 +105,13 @@ class MainWindow(QMainWindow):
         self.lang_en_action.setChecked(not LANG_ZH)
 
     def _switch_tab(self, index):
+        if self.stack.currentWidget() is self.annotate_page and index != self.stack.currentIndex():
+            self.annotate_page.assist.stop()
+            self.annotate_page.assist.update_state()
         self.stack.setCurrentIndex(index)
 
     def closeEvent(self, event):
+        self.annotate_page.assist.stop()
         # Make sure helper subprocesses / live capture do not outlive the app‌‌‌​​‌​​‌​‌‌‌‌‌‌‌​​​‌​‌​‌‌‌​​‌‌​‌​​‌‌‌​‌‌​‌‌​​​​
         try:
             self.detect_page._stop_all_streams()

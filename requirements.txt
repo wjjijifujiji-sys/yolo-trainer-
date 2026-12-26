@@ -1,7 +1,3 @@
-PyQt6>=6.6.0
-ultralytics>=8.0.0
-opencv-python>=4.8.0
-numpy>=1.24.0
-Pillow>=10.0.0
-tqdm>=4.65.0
-mss>=9.0.0
+-r requirements-base.txt
+ultralytics>=8.4.257,<9
+openai-clip>=1.0.1
