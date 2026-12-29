@@ -27,7 +27,7 @@ https://youtu.be/f5tu9Om_j8g?si=isIzqQwKu2uVoIUV
 
 ### 模型训练
 
-* 支持 YOLOv8 / YOLO11 全系列（n/s/m/l/x）
+* 支持 YOLOv8 / YOLO11 / YOLO26全系列（n/s/m/l/x）
 * GPU/CPU 自动检测，支持 CUDA 加速
 * 可调参数：Epochs、Batch Size、Image Size、Device
 
