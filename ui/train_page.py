@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QObject, QRunnable, QThread, QThreadPool, pyqtSignal
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -14,18 +15,32 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.components import styled_button
+from ui.log_colors import log_html
 from utils.dataset_parser import DatasetParser
 from utils.i18n import t
+
+
+class ScanSignals(QObject):
+    finished = pyqtSignal(str, dict)
+
+
+class DatasetScan(QRunnable):
+    def __init__(self, folder):
+        super().__init__()
+        self.folder = folder
+        self.signals = ScanSignals()
+
+    def run(self):
+        self.signals.finished.emit(self.folder, DatasetParser().parse_and_validate(self.folder))
 
 
 class TrainPage(QWidget):
     """Training page with model selection, parameter config, and training control."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, check_gpu=True):
         super().__init__(parent=parent)
         self.trainer = None
-        self.parser = DatasetParser()
-        self._gpu_available = self._check_gpu()
+        self._gpu_available = self._check_gpu() if check_gpu else (0, "")
         self._advanced = False
         self._setup_ui()
         self._update_resume_state()
@@ -36,10 +51,10 @@ class TrainPage(QWidget):
         """
         import subprocess
 
-        # Try to detect CUDA via system Python (works in exe too)
+        # Try to detect CUDA via the current interpreter
         try:
             result = subprocess.run(
-                ["py", "-c", "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0)); print(torch.version.cuda)"],
+                [sys.executable, "-c", "import torch; print(torch.cuda.is_available()); print(torch.cuda.get_device_name(0)); print(torch.version.cuda)"],
                 capture_output=True, text=True, timeout=10
             )
             if result.returncode == 0:
@@ -585,7 +600,7 @@ class TrainPage(QWidget):
         folder = QFileDialog.getExistingDirectory(self, t("dataset"))
         if folder:
             self.ds_path_label.setText(folder)
-            self.ds_path_label.setStyleSheet("color: #22c55e; font-size: 12px;")
+            self.ds_path_label.setStyleSheet("color: #f97316; font-size: 12px;")
             self._validate_dataset(Path(folder))
             self._update_resume_state()
 
@@ -595,10 +610,26 @@ class TrainPage(QWidget):
         self._update_resume_state()
 
     def _validate_dataset(self, dataset_dir: Path):
-        stats = self.parser.parse_and_validate(str(dataset_dir))
+        self.log(t("dataset_scanning", path=dataset_dir))
+        scan = DatasetScan(str(dataset_dir))
+        scan.signals.finished.connect(self._show_dataset_stats)
+        QThreadPool.globalInstance().start(scan)
+
+    def _show_dataset_stats(self, folder, stats):
+        if Path(self.ds_path_label.text()) != Path(folder):
+            return
         if stats.get("valid"):
-            self.log(t("dataset_valid", count=stats["total_images"], classes=stats.get("classes", [])))
+            self.ds_path_label.setStyleSheet("color: #22c55e; font-size: 12px;")
+            self.log(t("dataset_valid", kind=stats["format"].upper(), train=stats["train_images"],
+                       val=stats["val_images"], nc=stats["nc"], seen=len(stats["classes"])))
+            for key in ("missing_labels", "orphan_labels"):
+                paths = stats[key]
+                if paths:
+                    self.log(t(key, count=len(paths), files=", ".join(Path(p).name for p in paths[:5])))
+            if not stats["val_images"]:
+                self.log(t("dataset_reuse_train"))
         else:
+            self.ds_path_label.setStyleSheet("color: #ef4444; font-size: 12px;")
             self.log(t("invalid_dataset", err=stats.get("error", "unknown")))
 
     def _start_training(self):
@@ -630,7 +661,7 @@ class TrainPage(QWidget):
             try:
                 import subprocess
                 result = subprocess.run(
-                    ["py", "-c", "import torch; print('cuda' if torch.cuda.is_available() else 'cpu')"],
+                    [sys.executable, "-c", "import torch; print('cuda' if torch.cuda.is_available() else 'cpu')"],
                     capture_output=True, text=True, timeout=10
                 )
                 device = result.stdout.strip() if result.returncode == 0 else "cpu"
@@ -775,7 +806,7 @@ class TrainPage(QWidget):
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             result = subprocess.run(
-                ["py", helper, cfg_path],
+                [sys.executable, helper, cfg_path],
                 capture_output=True, text=False, timeout=300,
                 startupinfo=startupinfo,
                 creationflags=subprocess.CREATE_NO_WINDOW,
@@ -810,7 +841,7 @@ class TrainPage(QWidget):
             self.convert_btn.setText(t("convert"))
 
     def log(self, msg):
-        self.log_text.append(msg)
+        self.log_text.append(log_html(msg))
         scroll = self.log_text.verticalScrollBar()
         scroll.setValue(scroll.maximum())
 
@@ -883,12 +914,12 @@ class YOLOTrainerThread(QThread):
                 json.dump(cfg, f, ensure_ascii=False)
 
             helper = str(Path(__file__).parent.parent / "train_helper.py")
-            self.log_signal.emit(f"Starting training via system Python...")
+            self.log_signal.emit(f"Starting training via {sys.executable}...")
 
             startupinfo = subprocess.STARTUPINFO()
             startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             self._proc = subprocess.Popen(
-                ["py", helper, cfg_path],
+                [sys.executable, "-X", "utf8", "-u", helper, cfg_path],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=False, bufsize=0,
                 startupinfo=startupinfo,
@@ -900,7 +931,7 @@ class YOLOTrainerThread(QThread):
                 line = proc.stdout.readline()
                 if not line:
                     break
-                text = line.decode('utf-8', errors='ignore').strip()
+                text = line.decode('utf-8', errors='replace').rstrip("\r\n")
                 if text:
                     self.log_signal.emit(text)
 
@@ -927,31 +958,4 @@ class YOLOTrainerThread(QThread):
             self._proc = None
 
     def _create_yaml_config(self):
-        from utils.dataset_parser import DatasetParser
-        parser = DatasetParser()
-        stats = parser.parse_and_validate(self.dataset_dir)
-        if not stats.get("valid"):
-            raise ValueError(f"Invalid dataset: {stats.get('error', 'unknown')}")
-        num_classes = len(stats.get("classes", []))
-        yaml_path = parser.create_yaml_config(
-            self.dataset_dir,
-            num_classes=num_classes,
-            class_names=self._load_class_names(num_classes),
-        )
-        return yaml_path
-
-    def _load_class_names(self, num_classes: int) -> list[str]:
-        """Real class names from annotations.json (written by the annotate page).
-        Falls back to class_N placeholders for externally-built datasets."""
-        import json
-        ann_file = os.path.join(self.dataset_dir, "annotations.json")
-        if os.path.exists(ann_file):
-            try:
-                with open(ann_file, "r", encoding="utf-8") as f:
-                    cats = json.load(f).get("categories", [])
-                if len(cats) == num_classes:
-                    return cats
-            except (OSError, ValueError):
-                pass
-        return [f"class_{i}" for i in range(num_classes)]
-#唧唧复唧唧著
+        return DatasetParser().create_yaml_config(self.dataset_dir)

@@ -16,6 +16,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPixmap, QImage
 
 from ui.components import styled_button
+from ui.log_colors import log_html
 from utils.i18n import t
 
 # Import extractor class (inline to avoid separate module)​‌‌​‌​‌​​‌‌​‌​​‌​‌‌​‌​‌​​‌‌​‌​​‌​‌‌​​‌‌​​‌‌‌​‌​‌
@@ -618,7 +619,7 @@ class ExtractPage(QWidget):
             self.status_label.setStyleSheet("color: #ef4444; font-size: 13px; font-weight: bold;")
 
     def log(self, msg):
-        self.log_text.append(msg)
+        self.log_text.append(log_html(msg))
         scroll = self.log_text.verticalScrollBar()
         scroll.setValue(scroll.maximum())
 

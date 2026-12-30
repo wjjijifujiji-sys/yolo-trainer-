@@ -9,11 +9,12 @@ from PyQt6.QtWidgets import (
     QFileDialog, QListWidget, QListWidgetItem,
     QComboBox, QSpinBox, QMessageBox, QSplitter,
     QInputDialog, QGraphicsTextItem, QGraphicsView, QGraphicsScene,
-    QFrame,
+    QFrame, QScrollArea, QSizePolicy,
 )
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal as Signal
 from PyQt6.QtGui import QPixmap, QPen, QColor, QFont, QPainter, QShortcut, QKeySequence
 from ui.components import styled_button
+from ui.assist import AssistPanel
 from utils.annotations import Annotation, AnnotationManager
 from utils.i18n import t
 
@@ -29,6 +30,7 @@ class AnnotationCanvas(QGraphicsView):
         self._dragging = False
         self._rubber_band = None
         self._pixmap_item = None
+        self.assist = None
 
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
@@ -44,6 +46,7 @@ class AnnotationCanvas(QGraphicsView):
 
     def load_image(self, filepath):
         pixmap = QPixmap(filepath)
+        pixmap.setDevicePixelRatio(1)
         if self._pixmap_item:
             self.scene().removeItem(self._pixmap_item)
         self._pixmap_item = self.scene().addPixmap(pixmap)
@@ -63,7 +66,7 @@ class AnnotationCanvas(QGraphicsView):
         if not self._dragging or not self._rubber_band:
             return
         rect = QRectF(self._start_point, scene_point).normalized()
-        self._rubber_band.setRect(rect)
+        self._rubber_band.setRect(rect.intersected(self.scene().sceneRect()))
 
     def finish_draw(self):
         if not self._dragging or not self._rubber_band:
@@ -107,17 +110,26 @@ class AnnotationCanvas(QGraphicsView):
         self.scene().removeItem(text_item)
 
     def clear_rects(self):
+        self.cancel_draw()
+        if self.assist:
+            self.assist.reset()
         for item in list(self.scene().items()):
             if item != self._pixmap_item:
                 self.scene().removeItem(item)
 
     def mousePressEvent(self, event):
+        if not self._pixmap_item or self._dragging:
+            return
+        pos = self.mapToScene(event.position().toPoint())
+        if not self.scene().sceneRect().contains(pos):
+            return
+        if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+            if self.assist and self.assist.press(pos, event.button() == Qt.MouseButton.RightButton):
+                return
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
-        if not self._pixmap_item:
-            return
-        self.start_draw(self.mapToScene(event.position().toPoint()))
+        self.start_draw(pos)
 
     def mouseMoveEvent(self, event):
         if not self._dragging:
@@ -126,11 +138,14 @@ class AnnotationCanvas(QGraphicsView):
         self.update_draw(self.mapToScene(event.position().toPoint()))
 
     def mouseReleaseEvent(self, event):
-        if not self._dragging:
+        if not self._dragging or event.button() != Qt.MouseButton.LeftButton:
             super().mouseReleaseEvent(event)
             return
+        self.update_draw(self.mapToScene(event.position().toPoint()))
         rect, ignore = self.finish_draw()
         if ignore or rect is None:
+            if self.assist and self.assist.mode == "sam":
+                self.assist.add_point(self._start_point, 1)
             return
         self.rect_drawing.emit(rect)
 
@@ -161,6 +176,9 @@ class AnnotatePage(QWidget):
         self._undo_shortcut.activated.connect(self._undo)
         self._redo_shortcut = QShortcut(QKeySequence("Ctrl+Y"), self)
         self._redo_shortcut.activated.connect(self._redo)
+        for key in ("Return", "Enter"):
+            QShortcut(QKeySequence(key), self.canvas, self.assist.commit)
+        QShortcut(QKeySequence("Esc"), self, self.assist.discard)
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -235,11 +253,10 @@ class AnnotatePage(QWidget):
         self.delete_btn.clicked.connect(self._delete_current)
         nav.addWidget(self.delete_btn)
 
-        self.tips_label = QLabel("Tips: A/D 切换图片 (prev/next) | Ctrl+Z 撤销 (undo) | Ctrl+Y 重做 (redo) | Ctrl+S 保存 (save)")
+        self.tips_label = QLabel(t("ai_keys"))
         self.tips_label.setObjectName("hint")
-        nav.addWidget(self.tips_label)
-
-        nav.addStretch()
+        self.tips_label.setWordWrap(True)
+        nav.addWidget(self.tips_label, 1)
 
         self.img_counter = QLabel("")
         self.img_counter.setObjectName("hint")
@@ -253,6 +270,10 @@ class AnnotatePage(QWidget):
         right_layout = QVBoxLayout(right_widget)
         right_layout.setContentsMargins(8, 0, 0, 0)
         right_layout.setSpacing(10)
+        self.assist = AssistPanel(self)
+        self.canvas.assist = self.assist
+        right_layout.addWidget(self.assist)
+        self.cat_combo.currentIndexChanged.connect(lambda: self.assist.reset(clear_reference=True))
 
         # Class list section
         section1 = QLabel(t("class_list"))
@@ -260,8 +281,11 @@ class AnnotatePage(QWidget):
         right_layout.addWidget(section1)
 
         self.cat_list = QListWidget()
+        self.cat_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.cat_list.setMinimumHeight(66)
+        self.cat_list.itemClicked.connect(lambda item: self.cat_combo.setCurrentIndex(self.cat_list.row(item)))
         self.cat_list.setMaximumWidth(320)
-        right_layout.addWidget(self.cat_list)
+        right_layout.addWidget(self.cat_list, 1)
 
         # Divider
         div = QFrame()
@@ -275,9 +299,11 @@ class AnnotatePage(QWidget):
         right_layout.addWidget(section2)
 
         self.ann_list = QListWidget()
+        self.ann_list.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
+        self.ann_list.setMinimumHeight(66)
         self.ann_list.setMaximumWidth(320)
         self.ann_list.itemDoubleClicked.connect(self._remove_annotation_by_click)
-        right_layout.addWidget(self.ann_list)
+        right_layout.addWidget(self.ann_list, 1)
 
         ann_btns = QHBoxLayout()
         ann_btns.setSpacing(6)
@@ -290,8 +316,13 @@ class AnnotatePage(QWidget):
         ann_btns.addWidget(self.clear_ann_btn)
         right_layout.addLayout(ann_btns)
 
-        right_layout.addStretch()
-        splitter.addWidget(right_widget)
+        sidebar = QScrollArea()
+        sidebar.setWidgetResizable(True)
+        sidebar.setFrameShape(QFrame.Shape.NoFrame)
+        sidebar.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget {background:#111827;}")
+        sidebar.setMinimumWidth(290)
+        sidebar.setWidget(right_widget)
+        splitter.addWidget(sidebar)
 
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 1)
@@ -334,6 +365,8 @@ class AnnotatePage(QWidget):
     # ─── i18n ───
 
     def retranslate(self):
+        self.assist.retranslate()
+        self.tips_label.setText(t("ai_keys"))
         self.import_btn.setText(t("import_folder"))
         self.export_btn.setText(t("export_yolo"))
         self.prev_btn.setText(t("prev"))
@@ -369,8 +402,11 @@ class AnnotatePage(QWidget):
         if row < 0:
             return
         if self.manager.remove_category(row):
+            self._undo_stack.clear()
+            self._redo_stack.clear()
             self._refresh_category_combo()
             self._refresh_cat_list()
+            self._restore_annotations()
             self._refresh_annotation_list()
 
     def _refresh_category_combo(self):
@@ -392,16 +428,25 @@ class AnnotatePage(QWidget):
         if not folder:
             return
 
-        self._current_image_dir = Path(folder)
+        directory = Path(folder)
         supported = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-        self._image_files = sorted(
-            f for f in self._current_image_dir.iterdir()
+        files = sorted(
+            f for f in directory.iterdir()
             if f.is_file() and f.suffix.lower() in supported
         )
 
-        if not self._image_files:
+        if not files:
             QMessageBox.warning(self, t("title"), t("no_image"))
             return
+
+        if self._current_image_dir and directory != self._current_image_dir:
+            self.manager = AnnotationManager()
+            self._refresh_category_combo()
+            self._refresh_cat_list()
+        self._current_image_dir, self._image_files = directory, files
+        self.assist.reset(clear_reference=True)
+        self._undo_stack.clear()
+        self._redo_stack.clear()
 
         # Check for existing annotation data in the folder
         ann_file = self._current_image_dir / "annotations.json"
@@ -441,13 +486,13 @@ class AnnotatePage(QWidget):
             return
         img_path = self._image_files[self._current_image_idx]
         self._current_filename = img_path.name
-        self.canvas.clear_rects()
         self.canvas.load_image(str(img_path))
         self._restore_annotations()
         self._refresh_annotation_list()
         self.img_counter.setText(
             f"{self._current_image_idx + 1}/{len(self._image_files)}  {self._current_filename}"
         )
+        self.assist.image_changed()
 
     def _prev_image(self):
         if self._current_image_idx > 0:
@@ -469,10 +514,16 @@ class AnnotatePage(QWidget):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self._image_files.pop(self._current_image_idx)
+            self._undo_stack.clear()
+            self._redo_stack.clear()
             self.manager.annotations.pop(self._current_filename, None)
             if not self._image_files:
+                self._current_filename = None
                 self._enable_navigation(False)
                 self.canvas.clear_rects()
+                self.scene.clear()
+                self.canvas._pixmap_item = None
+                self.ann_list.clear()
                 self.img_counter.setText("")
                 return
             if self._current_image_idx >= len(self._image_files):
@@ -482,6 +533,11 @@ class AnnotatePage(QWidget):
     # ─── Drawing interaction ───​‌‌‌‌​​‌​‌​‌‌‌‌‌​​‌​​​​​‌‌‌​​‌‌‌‌​​​‌‌‌​‌​​​‌​‌‌
 
     def _on_rect_drawn(self, rect):
+        if not self._current_filename:
+            return
+        if self.assist.mode != "manual":
+            self.assist.rectangle(rect)
+            return
         if not self.manager.categories:
             QMessageBox.warning(self, t("title"), t("no_category"))
             return

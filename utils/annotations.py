@@ -189,11 +189,10 @@ class AnnotationManager:
                         f.write(ann.to_yolo_line(img_w, img_h))
 
         # Generate YAML
-        rel_dst = dst.relative_to(dst.parent)
         yaml_lines = [
             f"path: {dst}",
-            f"train: {rel_dst / 'images' / 'train'}",
-            f"val: {rel_dst / 'images' / 'val'}",
+            "train: images/train",
+            "val: images/val",
             f"nc: {len(self.categories)}",
             f"names: {self.categories}",
         ]

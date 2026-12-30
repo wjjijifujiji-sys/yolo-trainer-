@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import csv
 import base64
 from pathlib import Path
@@ -19,11 +20,12 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtGui import QPixmap, QImage
 
 from ui.components import styled_button
+from ui.log_colors import log_html
 from utils.i18n import t
 
 
 class DetectionSubprocess(QThread):
-    """Run detection via system Python subprocess."""
+    """Run detection via a child process."""
     progress = pyqtSignal(int, int)
     frame_ready = pyqtSignal(object)
     detections_ready = pyqtSignal(list)
@@ -78,7 +80,7 @@ class DetectionSubprocess(QThread):
         with open(cfg_path, 'w', encoding='utf-8') as f:
             json.dump(cfg, f, ensure_ascii=False)
 
-        cmd = ["py", self.helper_script, cfg_path]
+        cmd = [sys.executable, self.helper_script, cfg_path]
 
         try:
             self.log.emit("Starting detection...")
@@ -324,7 +326,7 @@ class DetectHub(QThread):
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             self._proc = subprocess.Popen(
-                ["py", self.server_script],
+                [sys.executable, self.server_script],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=False, bufsize=0,
                 startupinfo=si, creationflags=subprocess.CREATE_NO_WINDOW,
@@ -848,7 +850,7 @@ class DetectPage(QWidget):
 
     def _load_model(self):
         filepath, _ = QFileDialog.getOpenFileName(
-            self, t("select_model_pt"), "", "YOLO Model (*.pt);;All (*)"
+            self, t("select_model_pt"), "", "YOLO Model (*.pt *.onnx);;All (*)"
         )
         if not filepath:
             return
@@ -1242,7 +1244,7 @@ class DetectPage(QWidget):
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             self._detect_proc = subprocess.Popen(
-                ["py", server], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [sys.executable, server], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=False,
                 startupinfo=si, creationflags=subprocess.CREATE_NO_WINDOW,
             )
@@ -1289,8 +1291,9 @@ class DetectPage(QWidget):
         try:
             r = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
+                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                  "Get-PnpDevice -PresentOnly -Status OK | Where-Object Class -in Camera,Image | Select-Object -ExpandProperty FriendlyName"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, encoding="utf-8-sig", errors="replace", timeout=10,
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
             return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
@@ -1470,7 +1473,7 @@ class DetectPage(QWidget):
         self.preview_label.setPixmap(scaled)
 
     def _log(self, msg):
-        self.status_label.setText(msg)
+        self.status_label.setText(log_html(msg))
 
     def _export_csv(self):
         if not self._all_detections:
